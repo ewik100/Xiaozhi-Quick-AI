@@ -24,3 +24,7 @@ The build is experimental. A successful CI build verifies compilation and packag
 
 ## Upstream and licensing
 The firmware is derived from [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32). Its license and copyright notices remain applicable. This repository's patch scripts and workflow are provided as a prototype; see upstream for the complete source and license.
+
+
+## Build status
+The first CI build is queued by a follow-up repository update. Until a successful Actions run is visible, no flashable BIN is published.
