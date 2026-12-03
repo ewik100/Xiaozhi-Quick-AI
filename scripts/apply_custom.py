@@ -1,77 +1,96 @@
 #!/usr/bin/env python3
-"""Apply a small, reviewable StickS3 prototype patch to a clean upstream checkout."""
+"""Apply StickS3 prototype features to a clean 78/xiaozhi-esp32 checkout."""
 from pathlib import Path
+import re
 import sys
 
 root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
-audio = root / "main/audio/audio_codec.cc"
-board = root / "main/boards/m5stack/stick-s3/m5stack_stick_s3.cc"
 
-src = audio.read_text(encoding="utf-8")
+def read(path):
+    p = root / path
+    if not p.exists():
+        raise SystemExit(f"Required upstream file missing: {path}")
+    return p, p.read_text(encoding="utf-8")
+
+def replace_once(text, old, new, label):
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(f"{label}: expected exactly one match, got {count}; refusing partial patch")
+    return text.replace(old, new, 1)
+
+# --- Persistent speaker mute; input/microphone path is never disabled. ---
+p, src = read("main/audio/audio_codec.cc")
 old = '''    if (output_volume_ <= 0) {
         ESP_LOGW(TAG, "Output volume value (%d) is too small, setting to default (10)", output_volume_);
         output_volume_ = 10;
     }
 
 '''
-if old not in src:
-    raise SystemExit("AudioCodec::Start guard not found; upstream changed, refusing unsafe patch")
-audio.write_text(src.replace(old, "", 1), encoding="utf-8")
+src = replace_once(src, old, "", "zero-volume startup guard")
+p.write_text(src, encoding="utf-8")
 
-src = board.read_text(encoding="utf-8")
-start = src.find("    virtual void SetOutputVolume(int volume) override {")
-end = src.find("\n    }\n};", start)
+p, src = read("main/boards/m5stack/stick-s3/m5stack_stick_s3.cc")
+if "#include <algorithm>" not in src:
+    src = src.replace("#include <driver/i2c_master.h>", "#include <driver/i2c_master.h>\n#include <algorithm>", 1)
+start = src.find("class Sticks3AudioCodec : public Es8311AudioCodec {")
+end = src.find("\n};", start)
 if start < 0 or end < 0:
-    raise SystemExit("StickS3 audio override not found; refusing unsafe patch")
-replacement = '''    virtual void SetOutputVolume(int volume) override {
+    raise SystemExit("StickS3 audio codec class not found")
+codec = '''class Sticks3AudioCodec : public Es8311AudioCodec {
+public:
+    Sticks3AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
+        gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
+        gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk = true, bool pa_inverted = false)
+        : Es8311AudioCodec(i2c_master_handle, i2c_port, input_sample_rate, output_sample_rate,
+                          mclk, bclk, ws, dout, din, pa_pin, es8311_addr, use_mclk, pa_inverted) {}
+
+    void SetOutputVolume(int volume) override {
         volume = std::max(0, std::min(100, volume));
         Settings settings("audio", true);
-        const bool muted = settings.GetBool("speaker_muted", false);
-        if (volume > 0) {
-            settings.SetInt("speaker_last_volume", volume);
-        }
-        if (muted) {
-            Es8311AudioCodec::SetOutputVolume(0);
+        if (settings.GetBool("speaker_muted", false)) {
             output_volume_ = 0;
+            Es8311AudioCodec::SetOutputVolume(0);
             settings.SetInt("output_volume", 0);
             return;
         }
-        const int scaled_volume = static_cast<int>(volume * 0.6f + 0.5f);
-        Es8311AudioCodec::SetOutputVolume(scaled_volume);
         output_volume_ = volume;
+        Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
         settings.SetInt("output_volume", volume);
+        if (volume > 0) settings.SetInt("speaker_last_volume", volume);
     }
 
     void ToggleSpeakerMute() {
         Settings settings("audio", true);
-        const bool muted = settings.GetBool("speaker_muted", false);
-        if (!muted) {
-            const int current = output_volume_ > 0 ? output_volume_
-                                                   : settings.GetInt("speaker_last_volume", 60);
-            settings.SetInt("speaker_last_volume", std::max(1, current));
+        if (!settings.GetBool("speaker_muted", false)) {
+            int restore = output_volume_ > 0 ? output_volume_ : settings.GetInt("speaker_last_volume", 60);
+            settings.SetInt("speaker_last_volume", std::max(1, restore));
             settings.SetBool("speaker_muted", true);
-            Es8311AudioCodec::SetOutputVolume(0);
-            output_volume_ = 0;
             settings.SetInt("output_volume", 0);
-            ESP_LOGI(TAG, "Speaker muted; microphone remains enabled");
+            output_volume_ = 0;
+            Es8311AudioCodec::SetOutputVolume(0);
+            ESP_LOGI(TAG, "Speaker muted; microphone remains active");
         } else {
-            const int restore = std::max(1, std::min(100, settings.GetInt("speaker_last_volume", 60)));
+            int restore = std::max(1, std::min(100, settings.GetInt("speaker_last_volume", 60)));
             settings.SetBool("speaker_muted", false);
             SetOutputVolume(restore);
-            ESP_LOGI(TAG, "Speaker unmuted; restored volume %d%%", restore);
+            ESP_LOGI(TAG, "Speaker unmuted");
         }
     }
 
-    virtual void Start() override {
+    void Start() override {
         Es8311AudioCodec::Start();
         Settings settings("audio", false);
         if (settings.GetBool("speaker_muted", false)) {
-            Es8311AudioCodec::SetOutputVolume(0);
             output_volume_ = 0;
-            ESP_LOGI(TAG, "Persistent speaker mute restored");
+            Es8311AudioCodec::SetOutputVolume(0);
+        } else {
+            int volume = std::max(1, std::min(100, settings.GetInt("output_volume", 60)));
+            output_volume_ = volume;
+            Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
         }
-    }'''
-src = src[:start] + replacement + src[end + len("\n    }"):]
+    }
+};'''
+src = src[:start] + codec + src[end+3:]
 old_cb = '''        // User button on GPIO12: single click sets stored volume to 70%
         user_button_.OnClick([this]() {
             AudioCodec* codec = GetAudioCodec();
@@ -85,17 +104,240 @@ old_cb = '''        // User button on GPIO12: single click sets stored volume to
                 ESP_LOGW(TAG, "User button pressed but codec is not available yet");
             }
         });'''
-new_cb = '''        // GPIO12 / USER: toggle persistent speaker mute. The microphone path is untouched.
+new_cb = '''        // USER short press: toggle speaker mute. The microphone remains active.
         user_button_.OnClick([this]() {
             auto* codec = static_cast<Sticks3AudioCodec*>(GetAudioCodec());
             codec->ToggleSpeakerMute();
             GetDisplay()->ShowNotification(
                 codec->output_volume() == 0 ? "Динамик: выкл." : "Динамик: вкл.", 1200);
-        });'''
-if old_cb not in src:
-    raise SystemExit("Original USER button callback not found; refusing unsafe patch")
-src = src.replace(old_cb, new_cb, 1)
-if "#include <algorithm>" not in src:
-    src = src.replace("#include <driver/i2c_master.h>", "#include <driver/i2c_master.h>\n#include <algorithm>", 1)
-board.write_text(src, encoding="utf-8")
-print("Applied StickS3 persistent speaker mute patch.")
+        });
+
+        // Long presses browse the saved conversation without interrupting voice mode.
+        boot_button_.OnLongPress([this]() { display_->ScrollChatHistory(-1); });
+        user_button_.OnLongPress([this]() { display_->ScrollChatHistory(1); });'''
+src = replace_once(src, old_cb, new_cb, "USER button handler")
+# Persist dark theme as the initial StickS3 theme, but retain an existing user choice.
+src = replace_once(src, '''        InitializeSpi();
+        InitializeLcdDisplay();''', '''        InitializeSpi();
+        Settings display_settings("display", false);
+        if (display_settings.GetString("theme", "").empty()) {
+            Settings write_theme("display", true);
+            write_theme.SetString("theme", "dark");
+        }
+        InitializeLcdDisplay();''', "StickS3 display initialization")
+p.write_text(src, encoding="utf-8")
+
+# --- Chat history storage and browsing in the existing LVGL chat area. ---
+p, src = read("main/display/lcd_display.h")
+src = replace_once(src, '''    esp_timer_handle_t preview_timer_ = nullptr;
+    std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;''', '''    esp_timer_handle_t preview_timer_ = nullptr;
+    esp_timer_handle_t history_timer_ = nullptr;
+    bool restoring_history_ = false;
+    std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
+
+    void RestoreChatHistory();
+    void SaveChatMessage(const char* role, const char* content);''', "LCD history members")
+src = replace_once(src, '''    virtual void SetHideSubtitle(bool hide) override;
+};''', '''    virtual void SetHideSubtitle(bool hide) override;
+    void ScrollChatHistory(int direction);
+};''', "LCD history navigation API")
+p.write_text(src, encoding="utf-8")
+
+p, src = read("main/display/lcd_display.cc")
+if '#include <cstdlib>' not in src:
+    src = src.replace('#include <cstring>', '#include <cstring>\n#include <cstdlib>\n#include <utility>', 1)
+# Timer creation follows the existing preview timer.
+old_ctor = '''    esp_timer_create(&preview_timer_args, &preview_timer_);
+}'''
+new_ctor = '''    esp_timer_create(&preview_timer_args, &preview_timer_);
+
+    esp_timer_create_args_t history_timer_args = {
+        .callback = [](void* arg) {
+            static_cast<LcdDisplay*>(arg)->RestoreChatHistory();
+        },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "chat_history_restore",
+        .skip_unhandled_events = true,
+    };
+    ESP_ERROR_CHECK(esp_timer_create(&history_timer_args, &history_timer_));
+}'''
+src = replace_once(src, old_ctor, new_ctor, "history timer creation")
+src = replace_once(src, '''    if (preview_timer_ != nullptr) {
+        esp_timer_stop(preview_timer_);
+        esp_timer_delete(preview_timer_);
+    }''', '''    if (preview_timer_ != nullptr) {
+        esp_timer_stop(preview_timer_);
+        esp_timer_delete(preview_timer_);
+    }
+    if (history_timer_ != nullptr) {
+        esp_timer_stop(history_timer_);
+        esp_timer_delete(history_timer_);
+    }''', "history timer cleanup")
+
+# Start restoration after SetupUI releases its LVGL lock.
+src = replace_once(src, '''    lv_label_set_text(emoji_label_, MATERIAL_SYMBOLS_ROBOT_2);
+}''', '''    lv_label_set_text(emoji_label_, MATERIAL_SYMBOLS_ROBOT_2);
+    ESP_ERROR_CHECK(esp_timer_start_once(history_timer_, 250000));
+}''', "WeChat UI history restore")
+src = replace_once(src, '''    lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
+}
+
+void LcdDisplay::SetPreviewImage''', '''    lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
+    ESP_ERROR_CHECK(esp_timer_start_once(history_timer_, 250000));
+}
+
+void LcdDisplay::SetPreviewImage''', "default UI history restore")
+
+# Give assistant replies nearly the full chat width for readable long-form output.
+assistant_block = '''    } else if (strcmp(role, "assistant") == 0) {
+        // Assistant messages are left-aligned with white background
+        lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->assistant_bubble_color(), 0);
+        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_70, 0);
+        // Set text color for contrast
+        lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
+
+        // Set custom attribute to mark bubble type
+        lv_obj_set_user_data(msg_bubble, (void*)"assistant");
+
+        // Set appropriate width for content
+        lv_obj_set_width(msg_bubble, LV_SIZE_CONTENT);
+        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);'''
+assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
+        // Large, nearly full-width AI reply panel; text wraps and remains vertically scrollable.
+        lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->assistant_bubble_color(), 0);
+        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_90, 0);
+        lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
+        lv_obj_set_user_data(msg_bubble, (void*)"assistant");
+        lv_obj_set_width(msg_text, LV_HOR_RES * 92 / 100 - 18);
+        lv_label_set_long_mode(msg_text, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(msg_bubble, LV_HOR_RES * 96 / 100);
+        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);'''
+src = replace_once(src, assistant_block, assistant_replacement, "wide assistant message panel")
+
+# Persist after a completed message has been rendered. Only user/assistant messages are archived.
+src = replace_once(src, '''    // Store reference to the latest message label
+    chat_message_label_ = msg_text;
+}''', '''    // Store reference to the latest message label
+    chat_message_label_ = msg_text;
+    if (!restoring_history_) {
+        SaveChatMessage(role, content);
+    }
+}''', "message persistence hook")
+
+# Clear persistent archive whenever the user clears the visible conversation.
+clear_old = '''void LcdDisplay::ClearChatMessages() {
+    DisplayLockGuard lock(this);'''
+clear_new = '''void LcdDisplay::ClearChatMessages() {
+    {
+        Settings history("chatlog", true);
+        history.SetString("history", "");
+    }
+    DisplayLockGuard lock(this);'''
+if src.count(clear_old) != 2:
+    raise SystemExit(f"Expected two ClearChatMessages implementations, got {src.count(clear_old)}")
+src = src.replace(clear_old, clear_new)
+
+# Append implementations outside the display-style conditional.
+history_impl = r'''
+namespace {
+using ChatHistoryEntry = std::pair<std::string, std::string>;
+
+std::vector<ChatHistoryEntry> DecodeChatHistory(const std::string& raw) {
+    std::vector<ChatHistoryEntry> entries;
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        char role = raw[pos++];
+        size_t colon = raw.find(':', pos);
+        if (colon == std::string::npos) break;
+        size_t length = 0;
+        try {
+            length = static_cast<size_t>(std::stoul(raw.substr(pos, colon - pos)));
+        } catch (...) {
+            break;
+        }
+        pos = colon + 1;
+        if (length > raw.size() - pos) break;
+        std::string text = raw.substr(pos, length);
+        pos += length;
+        if (role == 'u') entries.emplace_back("user", std::move(text));
+        else if (role == 'a') entries.emplace_back("assistant", std::move(text));
+    }
+    return entries;
+}
+
+std::string EncodeChatHistory(const std::vector<ChatHistoryEntry>& entries) {
+    std::string raw;
+    for (const auto& entry : entries) {
+        raw += entry.first == "user" ? 'u' : 'a';
+        raw += std::to_string(entry.second.size());
+        raw += ':';
+        raw += entry.second;
+    }
+    return raw;
+}
+}  // namespace
+
+void LcdDisplay::SaveChatMessage(const char* role, const char* content) {
+    if (role == nullptr || content == nullptr ||
+        (strcmp(role, "user") != 0 && strcmp(role, "assistant") != 0) ||
+        content[0] == ' ') return;
+
+    std::string text(content);
+    // Keep at most 250 UTF-8 code points per message to bound NVS use.
+    size_t pos = 0;
+    size_t points = 0;
+    while (pos < text.size() && points < 250) {
+        unsigned char c = static_cast<unsigned char>(text[pos]);
+        size_t bytes = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 :
+                       (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        pos = std::min(text.size(), pos + bytes);
+        ++points;
+    }
+    text.resize(pos);
+
+    Settings read("chatlog", false);
+    auto entries = DecodeChatHistory(read.GetString("history", ""));
+    const std::string normalized_role(role);
+    if (!entries.empty() && entries.back().first == normalized_role &&
+        entries.back().second == text) return;
+    entries.emplace_back(normalized_role, std::move(text));
+    while (entries.size() > 8) entries.erase(entries.begin());
+
+    Settings write("chatlog", true);
+    write.SetString("history", EncodeChatHistory(entries));
+}
+
+void LcdDisplay::RestoreChatHistory() {
+    if (restoring_history_) return;
+    Settings settings("chatlog", false);
+    auto entries = DecodeChatHistory(settings.GetString("history", ""));
+    restoring_history_ = true;
+    for (const auto& entry : entries) {
+        SetChatMessage(entry.first.c_str(), entry.second.c_str());
+    }
+    restoring_history_ = false;
+    ESP_LOGI(TAG, "Restored %u chat history entries", static_cast<unsigned>(entries.size()));
+}
+
+void LcdDisplay::ScrollChatHistory(int direction) {
+    DisplayLockGuard lock(this);
+    if (content_ == nullptr || direction == 0) return;
+    lv_obj_scroll_by(content_, 0, direction * (height_ * 2 / 3), LV_ANIM_ON);
+}
+'''
+src += "\n" + history_impl
+p.write_text(src, encoding="utf-8")
+
+# Make the StickS3 build use the scrollable chat-bubble layout by default.
+p, src = read("main/Kconfig.projbuild")
+old = '''choice DISPLAY_STYLE
+    prompt "Select display style"
+    default USE_DEFAULT_MESSAGE_STYLE'''
+new = '''choice DISPLAY_STYLE
+    prompt "Select display style"
+    default USE_WECHAT_MESSAGE_STYLE'''
+src = replace_once(src, old, new, "default chat display style")
+p.write_text(src, encoding="utf-8")
+
+print("Applied StickS3 prototype: persistent speaker mute, Russian/dark UI defaults, wide AI chat, NVS chat history and two-button history scrolling.")
