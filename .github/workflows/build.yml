@@ -1,0 +1,63 @@
+name: Build StickS3 prototype
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "scripts/**"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout customization repository
+        uses: actions/checkout@v4
+
+      - name: Install ESP-IDF
+        uses: espressif/install-esp-idf@v1
+        with:
+          esp_idf_version: release/v6.1
+          target: esp32s3
+          path: ~/esp/esp-idf
+
+      - name: Clone upstream XiaoZhi source
+        run: |
+          git clone --depth 1 --branch v2.6.0 https://github.com/78/xiaozhi-esp32.git upstream
+          git -C upstream rev-parse HEAD
+
+      - name: Apply StickS3 prototype patch
+        run: python3 scripts/patch_sticks3.py upstream/main/boards/m5stack/stick-s3/m5stack_stick_s3.cc
+
+      - name: Build firmware package
+        shell: bash
+        run: |
+          source ~/esp/esp-idf/export.sh
+          cd upstream
+          python scripts/build.py m5stack-stick-s3 --name Xiaozhi-Quick-AI-StickS3 --zip
+
+      - name: Extract merged BIN
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find upstream/releases -maxdepth 1 -type f -name '*.zip' -print -quit | grep .
+          package="$(find upstream/releases -maxdepth 1 -type f -name '*.zip' -print -quit)"
+          unzip -l "$package"
+          unzip -j "$package" 'merged-binary.bin' -d dist
+          test -s dist/merged-binary.bin
+          mv dist/merged-binary.bin dist/Xiaozhi-Quick-AI-StickS3.bin
+          sha256sum dist/Xiaozhi-Quick-AI-StickS3.bin > dist/SHA256SUMS.txt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sticks3-prototype-bin
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
