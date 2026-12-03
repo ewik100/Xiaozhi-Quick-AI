@@ -56,8 +56,10 @@ private:
         volume = std::clamp(volume, 0, 100);
         const int scaled_volume = muted ? 0 : static_cast<int>(volume * 0.6f + 0.5f);
         Es8311AudioCodec::SetOutputVolume(scaled_volume);
-        // Keep the user's selected (unscaled) volume for the UI/settings.
+        // The base codec persists its hardware value; restore the user's logical value.
         output_volume_ = volume;
+        Settings settings("audio", true);
+        settings.SetInt("output_volume", volume);
     }
 };'''
 absolute_start = start
