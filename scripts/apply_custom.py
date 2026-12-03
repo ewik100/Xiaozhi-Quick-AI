@@ -206,7 +206,7 @@ assistant_block = '''    } else if (strcmp(role, "assistant") == 0) {
 assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
         // Large, nearly full-width AI reply panel; text wraps and remains vertically scrollable.
         lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->assistant_bubble_color(), 0);
-        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_90, 0);
+        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
         lv_obj_set_user_data(msg_bubble, (void*)"assistant");
         lv_obj_set_width(msg_text, LV_HOR_RES * 92 / 100 - 18);
@@ -284,7 +284,7 @@ void LcdDisplay::SaveChatMessage(const char* role, const char* content) {
         content[0] == '\0') return;
 
     std::string text(content);
-    // Keep at most 250 UTF-8 code points per message to bound NVS use.
+    // Keep at most 200 UTF-8 code points per message to bound NVS use.
     size_t pos = 0;
     size_t points = 0;
     while (pos < text.size() && points < 200) {
