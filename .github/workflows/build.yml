@@ -39,7 +39,7 @@ jobs:
         run: |
           source ~/esp/esp-idf/export.sh
           cd upstream
-          python scripts/build.py m5stack-stick-s3 --name Xiaozhi-Quick-AI-StickS3 --language ru-RU --zip
+          python scripts/build.py m5stack-stick-s3 --name xiaozhi-quick-ai-sticks3 --language ru-RU --zip
 
       - name: Extract merged flash image
         shell: bash
