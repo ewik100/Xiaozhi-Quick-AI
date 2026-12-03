@@ -39,7 +39,7 @@ jobs:
         run: |
           source ~/esp/esp-idf/export.sh
           cd upstream
-          python scripts/build.py m5stack-stick-s3 --name Xiaozhi-Quick-AI-StickS3 --zip
+          python scripts/build.py m5stack-stick-s3 --name Xiaozhi-Quick-AI-StickS3 --language ru-RU --zip
 
       - name: Extract merged flash image
         shell: bash
@@ -50,9 +50,9 @@ jobs:
           test -n "$package"
           cp "$package" dist/
           unzip -q "$package" -d dist/unpacked
-          merged="$(find dist/unpacked -type f -name '*0x00.bin' -print -quit)"
+          merged="$(find dist/unpacked -type f -name 'merged-binary.bin' -print -quit)"
           if [ -z "$merged" ]; then
-            echo "Merged flash image (*0x00.bin) not found in firmware package."
+            echo "Merged flash image (merged-binary.bin) not found in firmware package."
             find dist/unpacked -type f -name '*.bin' -print
             exit 1
           fi
