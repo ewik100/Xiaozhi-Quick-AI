@@ -3,7 +3,7 @@
 from pathlib import Path
 import sys
 
-root = Path(__file__).resolve().parents[1]
+root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
 audio = root / "main/audio/audio_codec.cc"
 board = root / "main/boards/m5stack/stick-s3/m5stack_stick_s3.cc"
 
