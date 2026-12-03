@@ -13,7 +13,7 @@ if start < 0:
     raise SystemExit("Expected StickS3 audio codec class marker was not found; refusing to patch.")
 
 class_match = re.search(
-    r"// reduce the output volume to 60%\\s*class Sticks3AudioCodec : public Es8311AudioCodec \\{.*?\\n\\};",
+    r"// reduce the output volume to 60%\s*class Sticks3AudioCodec : public Es8311AudioCodec \{.*?\n\};",
     text[start:],
     flags=re.S,
 )
