@@ -26,7 +26,13 @@ old = '''    if (output_volume_ <= 0) {
     }
 
 '''
-src = replace_once(src, old, "", "zero-volume startup guard")
+new = '''    if (output_volume_ <= 0 && !settings.GetBool("speaker_muted", false)) {
+        ESP_LOGW(TAG, "Output volume value (%d) is too small, setting to default (10)", output_volume_);
+        output_volume_ = 10;
+    }
+
+'''
+src = replace_once(src, old, new, "zero-volume startup guard")
 p.write_text(src, encoding="utf-8")
 
 p, src = read("main/boards/m5stack/stick-s3/m5stack_stick_s3.cc")
@@ -144,8 +150,32 @@ src = replace_once(src, '''    virtual void SetHideSubtitle(bool hide) override;
 p.write_text(src, encoding="utf-8")
 
 p, src = read("main/display/lcd_display.cc")
-if '#include <cstdlib>' not in src:
-    src = src.replace('#include <cstring>', '#include <cstring>\n#include <cstdlib>\n#include <utility>', 1)
+dark_palette = [
+    ('dark_theme->set_background_color(lv_color_hex(0x000000));',
+     'dark_theme->set_background_color(lv_color_hex(0x0B1118));'),
+    ('dark_theme->set_text_color(lv_color_hex(0xFFFFFF));',
+     'dark_theme->set_text_color(lv_color_hex(0xEEF3F8));'),
+    ('dark_theme->set_chat_background_color(lv_color_hex(0x1F1F1F));',
+     'dark_theme->set_chat_background_color(lv_color_hex(0x111922));'),
+    ('dark_theme->set_user_bubble_color(lv_color_hex(0x00FF00));',
+     'dark_theme->set_user_bubble_color(lv_color_hex(0x245342));'),
+    ('dark_theme->set_assistant_bubble_color(lv_color_hex(0x222222));',
+     'dark_theme->set_assistant_bubble_color(lv_color_hex(0x1B2733));'),
+    ('dark_theme->set_system_bubble_color(lv_color_hex(0x000000));',
+     'dark_theme->set_system_bubble_color(lv_color_hex(0x17212B));'),
+    ('dark_theme->set_system_text_color(lv_color_hex(0xFFFFFF));',
+     'dark_theme->set_system_text_color(lv_color_hex(0xDCE6EF));'),
+    ('dark_theme->set_border_color(lv_color_hex(0xFFFFFF));',
+     'dark_theme->set_border_color(lv_color_hex(0x344454));'),
+    ('dark_theme->set_low_battery_color(lv_color_hex(0xFF0000));',
+     'dark_theme->set_low_battery_color(lv_color_hex(0xB94A48));'),
+]
+for old, new in dark_palette:
+    src = replace_once(src, old, new, "dark UI palette")
+
+for header in ["<algorithm>", "<cstdlib>", "<string>", "<utility>", "<vector>"]:
+    if f"#include {header}" not in src:
+        src = src.replace('#include <cstring>', f'#include <cstring>\n#include {header}', 1)
 # Timer creation follows the existing preview timer.
 old_ctor = '''    esp_timer_create(&preview_timer_args, &preview_timer_);
 }'''
@@ -190,30 +220,29 @@ void LcdDisplay::SetPreviewImage''', '''    lv_obj_add_flag(low_battery_popup_, 
 void LcdDisplay::SetPreviewImage''', "default UI history restore")
 
 # Give assistant replies nearly the full chat width for readable long-form output.
-assistant_block = '''    } else if (strcmp(role, "assistant") == 0) {
-        // Assistant messages are left-aligned with white background
-        lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->assistant_bubble_color(), 0);
-        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_70, 0);
-        // Set text color for contrast
-        lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
-
-        // Set custom attribute to mark bubble type
-        lv_obj_set_user_data(msg_bubble, (void*)"assistant");
-
-        // Set appropriate width for content
-        lv_obj_set_width(msg_bubble, LV_SIZE_CONTENT);
-        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);'''
+assistant_start = src.find('    } else if (strcmp(role, "assistant") == 0) {')
+assistant_end = src.find('\n    } else if (strcmp(role, "system") == 0) {', assistant_start)
+if assistant_start < 0 or assistant_end < 0 or src.find(
+    '    } else if (strcmp(role, "assistant") == 0) {', assistant_start + 1
+) >= 0:
+    raise SystemExit("Assistant message branch not found uniquely")
 assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
-        // Large, nearly full-width AI reply panel; text wraps and remains vertically scrollable.
+        // Full-width, wrapped AI reply panel with a restrained outline.
+        const lv_coord_t bubble_padding = lvgl_theme->spacing(4);
+        const lv_coord_t assistant_width = LV_HOR_RES - 2 * bubble_padding;
         lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->assistant_bubble_color(), 0);
         lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(msg_bubble, 1, 0);
+        lv_obj_set_style_border_color(msg_bubble, lvgl_theme->border_color(), 0);
         lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
         lv_obj_set_user_data(msg_bubble, (void*)"assistant");
-        lv_obj_set_width(msg_text, LV_HOR_RES * 92 / 100 - 18);
+        lv_obj_set_width(msg_text, assistant_width - 2 * bubble_padding);
         lv_label_set_long_mode(msg_text, LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(msg_bubble, LV_HOR_RES * 96 / 100);
-        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);'''
-src = replace_once(src, assistant_block, assistant_replacement, "wide assistant message panel")
+        lv_obj_set_width(msg_bubble, assistant_width);
+        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
+        lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
+    }'''
+src = src[:assistant_start] + assistant_replacement + src[assistant_end:]
 
 # Persist after a completed message has been rendered. Only user/assistant messages are archived.
 src = replace_once(src, '''    // Store reference to the latest message label
@@ -225,18 +254,7 @@ src = replace_once(src, '''    // Store reference to the latest message label
     }
 }''', "message persistence hook")
 
-# Clear persistent archive whenever the user clears the visible conversation.
-clear_old = '''void LcdDisplay::ClearChatMessages() {
-    DisplayLockGuard lock(this);'''
-clear_new = '''void LcdDisplay::ClearChatMessages() {
-    {
-        Settings history("chatlog", true);
-        history.SetString("history", "");
-    }
-    DisplayLockGuard lock(this);'''
-if src.count(clear_old) != 2:
-    raise SystemExit(f"Expected two ClearChatMessages implementations, got {src.count(clear_old)}")
-src = src.replace(clear_old, clear_new)
+# Do not erase NVS history when upstream clears its temporary on-screen conversation.
 
 # Append implementations outside the display-style conditional.
 history_impl = r'''
@@ -284,15 +302,16 @@ void LcdDisplay::SaveChatMessage(const char* role, const char* content) {
         content[0] == '\0') return;
 
     std::string text(content);
-    // Keep at most 200 UTF-8 code points per message to bound NVS use.
+    // Keep complete UTF-8 code points and cap each entry at 400 bytes.
+    // Eight entries then remain comfortably below the usual NVS string limit.
+    constexpr size_t kMaxMessageBytes = 400;
     size_t pos = 0;
-    size_t points = 0;
-    while (pos < text.size() && points < 200) {
-        unsigned char c = static_cast<unsigned char>(text[pos]);
-        size_t bytes = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 :
-                       (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
-        pos = std::min(text.size(), pos + bytes);
-        ++points;
+    while (pos < text.size()) {
+        const unsigned char c = static_cast<unsigned char>(text[pos]);
+        const size_t bytes = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 :
+                             (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
+        if (pos + bytes > text.size() || pos + bytes > kMaxMessageBytes) break;
+        pos += bytes;
     }
     text.resize(pos);
 
