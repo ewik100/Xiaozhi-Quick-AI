@@ -287,7 +287,7 @@ void LcdDisplay::SaveChatMessage(const char* role, const char* content) {
     // Keep at most 250 UTF-8 code points per message to bound NVS use.
     size_t pos = 0;
     size_t points = 0;
-    while (pos < text.size() && points < 250) {
+    while (pos < text.size() && points < 200) {
         unsigned char c = static_cast<unsigned char>(text[pos]);
         size_t bytes = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 :
                        (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
