@@ -37,7 +37,6 @@ jobs:
       - name: Build firmware package
         shell: bash
         run: |
-          source "$IDF_PATH/export.sh"
           cd upstream
           python scripts/build.py m5stack-stick-s3 --name xiaozhi-quick-ai-sticks3 --language ru-RU --zip
 
