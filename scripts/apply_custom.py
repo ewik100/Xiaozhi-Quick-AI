@@ -281,7 +281,7 @@ std::string EncodeChatHistory(const std::vector<ChatHistoryEntry>& entries) {
 void LcdDisplay::SaveChatMessage(const char* role, const char* content) {
     if (role == nullptr || content == nullptr ||
         (strcmp(role, "user") != 0 && strcmp(role, "assistant") != 0) ||
-        content[0] == ' ') return;
+        content[0] == '\\0') return;
 
     std::string text(content);
     // Keep at most 250 UTF-8 code points per message to bound NVS use.
