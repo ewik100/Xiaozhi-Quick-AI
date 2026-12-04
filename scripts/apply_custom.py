@@ -76,7 +76,7 @@ public:
             Es8311AudioCodec::SetOutputVolume(0);
             ESP_LOGI(TAG, "Speaker muted; microphone remains active");
         } else {
-            int restore = std::max(1, std::min(100, settings.GetInt("speaker_last_volume", 60)));
+            int restore = std::max(1, std::min(100, static_cast<int>(settings.GetInt("speaker_last_volume", 60))));
             settings.SetBool("speaker_muted", false);
             SetOutputVolume(restore);
             ESP_LOGI(TAG, "Speaker unmuted");
@@ -90,7 +90,7 @@ public:
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
         } else {
-            int volume = std::max(1, std::min(100, settings.GetInt("output_volume", 60)));
+            int volume = std::max(1, std::min(100, static_cast<int>(settings.GetInt("output_volume", 60))));
             output_volume_ = volume;
             Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
         }
