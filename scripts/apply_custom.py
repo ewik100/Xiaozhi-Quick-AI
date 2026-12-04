@@ -175,7 +175,7 @@ p, src = read("main/display/lcd_display.h")
 src = replace_once(src, '''    esp_timer_handle_t preview_timer_ = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;''', '''    esp_timer_handle_t preview_timer_ = nullptr;
     esp_timer_handle_t history_timer_ = nullptr;
-    bool restoring_history_ = false;
+    std::atomic<bool> restoring_history_{false};
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
 
     void RestoreChatHistory();
@@ -187,6 +187,29 @@ src = replace_once(src, '''    virtual void SetHideSubtitle(bool hide) override;
 p.write_text(src, encoding="utf-8")
 
 p, src = read("main/display/lcd_display.cc")
+
+# Save chat text outside the LVGL critical section so flash writes do not freeze rendering.
+src = replace_once(src, '''void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+    if (!setup_ui_called_) {''', '''void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+    if (!restoring_history_.load()) {
+        SaveChatMessage(role, content);
+    }
+    if (!setup_ui_called_) {''', "pre-lock message persistence")
+
+# Show a narrow scrollbar only when the conversation exceeds the viewport.
+src = replace_once(src, '''    // Enable scrolling for chat content
+    lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);''', '''    // Keep chat history discoverable without a permanently visible scrollbar.
+    lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_AUTO);''', "chat scrollbar")
+
+# Fit both right-aligned user bubbles and centered system messages inside chat padding.
+if src.count('lv_obj_set_width(container, LV_HOR_RES);') != 2:
+    raise SystemExit("message containers: expected two full-width rows")
+src = src.replace('lv_obj_set_width(container, LV_HOR_RES);',
+                  'lv_obj_set_width(container, LV_HOR_RES - 8);')
+src = replace_once(src, '''        lv_obj_align(msg_bubble, LV_ALIGN_RIGHT_MID, -25, 0);''',
+                  '''        lv_obj_align(msg_bubble, LV_ALIGN_RIGHT_MID, 0, 0);''',
+                  "user bubble alignment")
+
 dark_palette = [
     ('dark_theme->set_background_color(lv_color_hex(0x000000));',
      'dark_theme->set_background_color(lv_color_hex(0x0B1118));'),
@@ -315,15 +338,13 @@ assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
 '''
 src = src[:assistant_start] + assistant_replacement + src[assistant_end:]
 
-# Persist after a completed message has been rendered. Only user/assistant messages are archived.
+# Keep the latest rendered label reference. Message persistence is performed
+# before acquiring the LVGL lock, in SetChatMessage().
 src = replace_once(src, '''    // Store reference to the latest message label
     chat_message_label_ = msg_text;
 }''', '''    // Store reference to the latest message label
     chat_message_label_ = msg_text;
-    if (!restoring_history_) {
-        SaveChatMessage(role, content);
-    }
-}''', "message persistence hook")
+}''', "message label reference")
 
 # Keep the persistent transcript visible when upstream clears its temporary chat pane.
 src = replace_once(
@@ -422,14 +443,14 @@ void LcdDisplay::SaveChatMessage(const char* role, const char* content) {
 }
 
 void LcdDisplay::RestoreChatHistory() {
-    if (restoring_history_) return;
+    if (restoring_history_.load()) return;
     Settings settings("chatlog", false);
     auto entries = DecodeChatHistory(settings.GetString("history", ""));
-    restoring_history_ = true;
+    restoring_history_.store(true);
     for (const auto& entry : entries) {
         SetChatMessage(entry.first.c_str(), entry.second.c_str());
     }
-    restoring_history_ = false;
+    restoring_history_.store(false);
     ESP_LOGI(TAG, "Restored %u chat history entries", static_cast<unsigned>(entries.size()));
 }
 
