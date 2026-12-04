@@ -54,6 +54,7 @@ public:
         volume = std::max(0, std::min(100, volume));
         Settings settings("audio", true);
         if (settings.GetBool("speaker_muted", false)) {
+            if (volume > 0) settings.SetInt("speaker_last_volume", volume);
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
             settings.SetInt("output_volume", 0);
@@ -65,20 +66,28 @@ public:
         if (volume > 0) settings.SetInt("speaker_last_volume", volume);
     }
 
+    // Block speaker writes while keeping the microphone input path active.
+    void EnableOutput(bool enable) override {
+        Settings settings("audio", false);
+        if (settings.GetBool("speaker_muted", false)) enable = false;
+        Es8311AudioCodec::EnableOutput(enable);
+    }
+
     void ToggleSpeakerMute() {
         Settings settings("audio", true);
         if (!settings.GetBool("speaker_muted", false)) {
             int restore = output_volume_ > 0 ? output_volume_ : settings.GetInt("speaker_last_volume", 60);
-            settings.SetInt("speaker_last_volume", std::max(1, restore));
+            settings.SetInt("speaker_last_volume", std::max(1, std::min(100, restore)));
             settings.SetBool("speaker_muted", true);
-            settings.SetInt("output_volume", 0);
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
+            Es8311AudioCodec::EnableOutput(false);
             ESP_LOGI(TAG, "Speaker muted; microphone remains active");
         } else {
             int restore = std::max(1, std::min(100, static_cast<int>(settings.GetInt("speaker_last_volume", 60))));
             settings.SetBool("speaker_muted", false);
             SetOutputVolume(restore);
+            Es8311AudioCodec::EnableOutput(true);
             ESP_LOGI(TAG, "Speaker unmuted");
         }
     }
@@ -89,6 +98,7 @@ public:
         if (settings.GetBool("speaker_muted", false)) {
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
+            Es8311AudioCodec::EnableOutput(false);
         } else {
             int volume = std::max(1, std::min(100, static_cast<int>(output_volume_)));
             output_volume_ = volume;
@@ -227,13 +237,14 @@ if assistant_start < 0 or assistant_end < 0 or src.find(
 ) >= 0:
     raise SystemExit("Assistant message branch not found uniquely")
 assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
-        // Full-width, wrapped AI reply panel with a restrained outline.
-        const lv_coord_t bubble_padding = lvgl_theme->spacing(4);
-        const lv_coord_t assistant_width = LV_HOR_RES - 2 * bubble_padding;
+        // Nearly full-width AI bubble: maximize readable text on the 135 px display.
+        const lv_coord_t bubble_padding = 6;
+        const lv_coord_t assistant_width = LV_HOR_RES - 12;
         lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->assistant_bubble_color(), 0);
         lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(msg_bubble, 1, 0);
         lv_obj_set_style_border_color(msg_bubble, lvgl_theme->border_color(), 0);
+        lv_obj_set_style_pad_all(msg_bubble, bubble_padding, 0);
         lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
         lv_obj_set_user_data(msg_bubble, (void*)"assistant");
         lv_obj_set_width(msg_text, assistant_width - 2 * bubble_padding);
@@ -241,7 +252,40 @@ assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
         lv_obj_set_width(msg_bubble, assistant_width);
         lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
         lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
-    '''
+    } else if (strcmp(role, "system") == 0) {
+        // Error/status messages also get enough width to remain readable.
+        const lv_coord_t bubble_padding = 6;
+        const lv_coord_t system_width = LV_HOR_RES - 12;
+        lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->system_bubble_color(), 0);
+        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(msg_bubble, 1, 0);
+        lv_obj_set_style_border_color(msg_bubble, lvgl_theme->border_color(), 0);
+        lv_obj_set_style_pad_all(msg_bubble, bubble_padding, 0);
+        lv_obj_set_style_text_color(msg_text, lvgl_theme->system_text_color(), 0);
+        lv_obj_set_user_data(msg_bubble, (void*)"system");
+        lv_obj_set_width(msg_text, system_width - 2 * bubble_padding);
+        lv_label_set_long_mode(msg_text, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(msg_bubble, system_width);
+        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
+        lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
+    } else {
+        // User message: wide enough for a readable multi-line transcript.
+        const lv_coord_t bubble_padding = 6;
+        const lv_coord_t user_width = LV_HOR_RES - 12;
+        lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->user_bubble_color(), 0);
+        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(msg_bubble, 1, 0);
+        lv_obj_set_style_border_color(msg_bubble, lvgl_theme->border_color(), 0);
+        lv_obj_set_style_pad_all(msg_bubble, bubble_padding, 0);
+        lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
+        lv_obj_set_user_data(msg_bubble, (void*)"user");
+        lv_obj_set_width(msg_text, user_width - 2 * bubble_padding);
+        lv_label_set_long_mode(msg_text, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(msg_bubble, user_width);
+        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
+        lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
+    }
+'''
 src = src[:assistant_start] + assistant_replacement + src[assistant_end:]
 
 # Persist after a completed message has been rendered. Only user/assistant messages are archived.
