@@ -73,7 +73,7 @@ public:
         Es8311AudioCodec::EnableOutput(enable);
     }
 
-    void ToggleSpeakerMute() {
+    bool ToggleSpeakerMute() {
         Settings settings("audio", true);
         if (!settings.GetBool("speaker_muted", false)) {
             int restore = output_volume_ > 0 ? output_volume_ : settings.GetInt("speaker_last_volume", 60);
@@ -83,13 +83,15 @@ public:
             Es8311AudioCodec::SetOutputVolume(0);
             Es8311AudioCodec::EnableOutput(false);
             ESP_LOGI(TAG, "Speaker muted; microphone remains active");
-        } else {
-            int restore = std::max(1, std::min(100, static_cast<int>(settings.GetInt("speaker_last_volume", 60))));
-            settings.SetBool("speaker_muted", false);
-            SetOutputVolume(restore);
-            Es8311AudioCodec::EnableOutput(true);
-            ESP_LOGI(TAG, "Speaker unmuted");
+            return true;
         }
+
+        int restore = std::max(1, std::min(100, static_cast<int>(settings.GetInt("speaker_last_volume", 60))));
+        settings.SetBool("speaker_muted", false);
+        SetOutputVolume(restore);
+        Es8311AudioCodec::EnableOutput(true);
+        ESP_LOGI(TAG, "Speaker unmuted");
+        return false;
     }
 
     void Start() override {
@@ -125,15 +127,38 @@ old_cb = '''        // User button on GPIO12: single click sets stored volume to
 new_cb = '''        // USER short press: toggle speaker mute. The microphone remains active.
         user_button_.OnClick([this]() {
             auto* codec = static_cast<Sticks3AudioCodec*>(GetAudioCodec());
-            codec->ToggleSpeakerMute();
-            GetDisplay()->ShowNotification(
-                codec->output_volume() == 0 ? "Динамик: выкл." : "Динамик: вкл.", 1200);
+            if (codec == nullptr) {
+                ESP_LOGE(TAG, "Cannot toggle speaker: audio codec is unavailable");
+                return;
+            }
+
+            // First stop/start the codec output, then switch the physical PA rail.
+            // PM1 G3 cuts only the speaker amplifier; microphone capture stays active.
+            const bool muted = codec->ToggleSpeakerMute();
+            if (pmic_ != nullptr) {
+                pmic_->digitalWrite(3, muted ? LOW : HIGH);
+            } else {
+                ESP_LOGE(TAG, "PMIC unavailable; physical speaker mute was not applied");
+            }
+
+            if (GetDisplay() != nullptr) {
+                GetDisplay()->ShowNotification(muted ? "Динамик: выкл." : "Динамик: вкл.", 1200);
+            }
+            ESP_LOGI(TAG, "USER button: speaker %s", muted ? "muted" : "unmuted");
         });
 
         // Long presses browse the saved conversation without interrupting voice mode.
         boot_button_.OnLongPress([this]() { display_->ScrollChatHistory(-1); });
         user_button_.OnLongPress([this]() { display_->ScrollChatHistory(1); });'''
 src = replace_once(src, old_cb, new_cb, "USER button handler")
+src = replace_once(src, '''        pmic_->digitalWrite(3, HIGH);''', '''        Settings audio_settings("audio", false);
+        const bool speaker_muted = audio_settings.GetBool("speaker_muted", false);
+        // PM1 G3 directly controls the speaker power amplifier. It is independent
+        // of the microphone path, so this is a hard mute without disabling input.
+        pmic_->digitalWrite(3, speaker_muted ? LOW : HIGH);
+        ESP_LOGI(TAG, "Speaker amplifier: %s", speaker_muted ? "OFF" : "ON");
+''', "PMIC amplifier startup state")
+
 # Persist dark theme as the initial StickS3 theme, but retain an existing user choice.
 src = replace_once(src, '''        InitializeSpi();
         InitializeLcdDisplay();''', '''        InitializeSpi();
