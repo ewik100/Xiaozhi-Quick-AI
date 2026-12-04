@@ -60,8 +60,8 @@ public:
             settings.SetInt("output_volume", 0);
             return;
         }
-        output_volume_ = volume;
         Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
+        output_volume_ = volume; // Keep logical volume; hardware is scaled separately.
         settings.SetInt("output_volume", volume);
         if (volume > 0) settings.SetInt("speaker_last_volume", volume);
     }
@@ -101,8 +101,10 @@ public:
             Es8311AudioCodec::EnableOutput(false);
         } else {
             int volume = std::max(1, std::min(100, static_cast<int>(output_volume_)));
-            output_volume_ = volume;
             Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
+            output_volume_ = volume; // Do not let the 60% hardware scale alter saved volume.
+            Settings write_settings("audio", true);
+            write_settings.SetInt("output_volume", volume);
         }
     }
 };'''
