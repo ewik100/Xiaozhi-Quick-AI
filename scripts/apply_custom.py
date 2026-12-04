@@ -90,7 +90,7 @@ public:
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
         } else {
-            int volume = std::max(1, std::min(100, static_cast<int>(settings.GetInt("output_volume", 60))));
+            int volume = std::max(1, std::min(100, static_cast<int>(output_volume_)));
             output_volume_ = volume;
             Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
         }
@@ -260,7 +260,10 @@ src = replace_once(
     '''    ESP_LOGI(TAG, "Chat messages cleared");
 }''',
     '''    ESP_LOGI(TAG, "Chat messages cleared");
-    esp_timer_stop(history_timer_);
+    const esp_err_t timer_stop_result = esp_timer_stop(history_timer_);
+    if (timer_stop_result != ESP_OK && timer_stop_result != ESP_ERR_INVALID_STATE) {
+        ESP_ERROR_CHECK(timer_stop_result);
+    }
     ESP_ERROR_CHECK(esp_timer_start_once(history_timer_, 250000));
 }''',
     "restore saved history after display clear",

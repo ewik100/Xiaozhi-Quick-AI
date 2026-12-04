@@ -24,8 +24,8 @@ jobs:
           ref: 64fce182127080bcb7854c13206dc37a60ccd217
           path: upstream
 
-      - name: Check customization script
-        run: python3 -m py_compile custom/scripts/apply_custom.py
+      - name: Check customization and Launcher package scripts
+        run: python3 -m py_compile custom/scripts/apply_custom.py custom/scripts/package_launcher.py
 
       - name: Apply StickS3 customization
         run: python3 custom/scripts/apply_custom.py upstream
@@ -62,7 +62,29 @@ jobs:
             exit 1
           fi
           cp "$merged" dist/Xiaozhi-Quick-AI-StickS3.bin
-          sha256sum dist/Xiaozhi-Quick-AI-StickS3.bin > dist/SHA256SUMS.txt
+          python3 custom/scripts/package_launcher.py \
+            dist/Xiaozhi-Quick-AI-StickS3.bin \
+            dist/Xiaozhi-Quick-AI-StickS3-M5Launcher.bin
+          (
+            cd dist
+            sha256sum Xiaozhi-Quick-AI-StickS3.bin Xiaozhi-Quick-AI-StickS3-M5Launcher.bin > SHA256SUMS.txt
+          )
+          cat > dist/M5-LAUNCHER-INSTALL.txt <<'EOF'
+          M5Stack StickS3 — M5 Launcher installation
+
+          Use Xiaozhi-Quick-AI-StickS3-M5Launcher.bin from the M5 Launcher WebUI/OTA
+          installer. StickS3 has no SD-card slot, so use the launcher's web installer.
+
+          Do not flash the M5Launcher BIN at address 0 with a serial flasher.
+          It is an installer package for M5 Launcher, not a factory image.
+
+          Xiaozhi-Quick-AI-StickS3.bin is the full merged image for direct firmware
+          flashing only. Do not select it in the launcher's WebUI installer.
+
+          Keep a backup of the current launcher/device configuration before installing.
+          If the installer reports insufficient space or asks to delete/repartition
+          existing apps, cancel and review the current partition layout first.
+          EOF
 
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
@@ -70,7 +92,9 @@ jobs:
           name: Xiaozhi-Quick-AI-StickS3-prototype
           path: |
             dist/Xiaozhi-Quick-AI-StickS3.bin
+            dist/Xiaozhi-Quick-AI-StickS3-M5Launcher.bin
             dist/*.zip
             dist/SHA256SUMS.txt
+            dist/M5-LAUNCHER-INSTALL.txt
           if-no-files-found: error
           retention-days: 30
