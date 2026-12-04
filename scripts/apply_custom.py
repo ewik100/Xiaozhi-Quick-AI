@@ -241,7 +241,7 @@ assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
         lv_obj_set_width(msg_bubble, assistant_width);
         lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
         lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
-    }'''
+    '''
 src = src[:assistant_start] + assistant_replacement + src[assistant_end:]
 
 # Persist after a completed message has been rendered. Only user/assistant messages are archived.
@@ -279,11 +279,21 @@ std::vector<ChatHistoryEntry> DecodeChatHistory(const std::string& raw) {
         size_t colon = raw.find(':', pos);
         if (colon == std::string::npos) break;
         size_t length = 0;
-        try {
-            length = static_cast<size_t>(std::stoul(raw.substr(pos, colon - pos)));
-        } catch (...) {
-            break;
+        bool valid_length = colon > pos;
+        for (size_t index = pos; valid_length && index < colon; ++index) {
+            const char digit_char = raw[index];
+            if (digit_char < '0' || digit_char > '9') {
+                valid_length = false;
+                break;
+            }
+            const size_t digit = static_cast<size_t>(digit_char - '0');
+            if (length > (static_cast<size_t>(-1) - digit) / 10) {
+                valid_length = false;
+                break;
+            }
+            length = length * 10 + digit;
         }
+        if (!valid_length) break;
         pos = colon + 1;
         if (length > raw.size() - pos) break;
         std::string text = raw.substr(pos, length);
