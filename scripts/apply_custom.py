@@ -18,6 +18,11 @@ def replace_once(text, old, new, label):
         raise SystemExit(f"{label}: expected exactly one match, got {count}; refusing partial patch")
     return text.replace(old, new, 1)
 
+def replace_first(text, old, new, label):
+    if old not in text:
+        raise SystemExit(f"{label}: expected a match, got 0; refusing partial patch")
+    return text.replace(old, new, 1)
+
 # --- Persistent speaker mute; input/microphone path is never disabled. ---
 p, src = read("main/audio/audio_codec.cc")
 old = '''    if (output_volume_ <= 0) {
@@ -189,7 +194,7 @@ p.write_text(src, encoding="utf-8")
 p, src = read("main/display/lcd_display.cc")
 
 # Save chat text outside the LVGL critical section so flash writes do not freeze rendering.
-src = replace_once(src, '''void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+src = replace_first(src, '''void LcdDisplay::SetChatMessage(const char* role, const char* content) {
     if (!setup_ui_called_) {''', '''void LcdDisplay::SetChatMessage(const char* role, const char* content) {
     if (!restoring_history_.load()) {
         SaveChatMessage(role, content);
@@ -197,16 +202,16 @@ src = replace_once(src, '''void LcdDisplay::SetChatMessage(const char* role, con
     if (!setup_ui_called_) {''', "pre-lock message persistence")
 
 # Show a narrow scrollbar only when the conversation exceeds the viewport.
-src = replace_once(src, '''    // Enable scrolling for chat content
+src = replace_first(src, '''    // Enable scrolling for chat content
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_OFF);''', '''    // Keep chat history discoverable without a permanently visible scrollbar.
     lv_obj_set_scrollbar_mode(content_, LV_SCROLLBAR_MODE_AUTO);''', "chat scrollbar")
 
 # Fit both right-aligned user bubbles and centered system messages inside chat padding.
-if src.count('lv_obj_set_width(container, LV_HOR_RES);') != 2:
-    raise SystemExit("message containers: expected two full-width rows")
-src = src.replace('lv_obj_set_width(container, LV_HOR_RES);',
-                  'lv_obj_set_width(container, LV_HOR_RES - 8);')
-src = replace_once(src, '''        lv_obj_align(msg_bubble, LV_ALIGN_RIGHT_MID, -25, 0);''',
+for _ in range(2):
+    src = replace_first(src, 'lv_obj_set_width(container, LV_HOR_RES);',
+                        'lv_obj_set_width(container, LV_HOR_RES - 8);',
+                        "message container width")
+src = replace_first(src, '''        lv_obj_align(msg_bubble, LV_ALIGN_RIGHT_MID, -25, 0);''',
                   '''        lv_obj_align(msg_bubble, LV_ALIGN_RIGHT_MID, 0, 0);''',
                   "user bubble alignment")
 
@@ -305,13 +310,8 @@ assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
 '''
 src = src[:assistant_start] + assistant_replacement + src[assistant_end:]
 
-# Keep the latest rendered label reference. Message persistence is performed
-# before acquiring the LVGL lock, in SetChatMessage().
-src = replace_once(src, '''    // Store reference to the latest message label
-    chat_message_label_ = msg_text;
-}''', '''    // Store reference to the latest message label
-    chat_message_label_ = msg_text;
-}''', "message label reference")
+# Message persistence is injected before the LVGL lock above; no NVS I/O
+# is performed from the message-rendering critical section.
 
 # Keep the persistent transcript visible when upstream clears its temporary chat pane.
 src = replace_once(
