@@ -254,7 +254,17 @@ src = replace_once(src, '''    // Store reference to the latest message label
     }
 }''', "message persistence hook")
 
-# Do not erase NVS history when upstream clears its temporary on-screen conversation.
+# Keep the persistent transcript visible when upstream clears its temporary chat pane.
+src = replace_once(
+    src,
+    '''    ESP_LOGI(TAG, "Chat messages cleared");
+}''',
+    '''    ESP_LOGI(TAG, "Chat messages cleared");
+    esp_timer_stop(history_timer_);
+    ESP_ERROR_CHECK(esp_timer_start_once(history_timer_, 250000));
+}''',
+    "restore saved history after display clear",
+)
 
 # Append implementations outside the display-style conditional.
 history_impl = r'''
