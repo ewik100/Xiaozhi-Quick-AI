@@ -302,39 +302,6 @@ assistant_replacement = '''    } else if (strcmp(role, "assistant") == 0) {
         lv_obj_set_width(msg_bubble, assistant_width);
         lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
         lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
-    } else if (strcmp(role, "system") == 0) {
-        // Error/status messages also get enough width to remain readable.
-        const lv_coord_t bubble_padding = 6;
-        const lv_coord_t system_width = LV_HOR_RES - 12;
-        lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->system_bubble_color(), 0);
-        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(msg_bubble, 1, 0);
-        lv_obj_set_style_border_color(msg_bubble, lvgl_theme->border_color(), 0);
-        lv_obj_set_style_pad_all(msg_bubble, bubble_padding, 0);
-        lv_obj_set_style_text_color(msg_text, lvgl_theme->system_text_color(), 0);
-        lv_obj_set_user_data(msg_bubble, (void*)"system");
-        lv_obj_set_width(msg_text, system_width - 2 * bubble_padding);
-        lv_label_set_long_mode(msg_text, LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(msg_bubble, system_width);
-        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
-        lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
-    } else {
-        // User message: wide enough for a readable multi-line transcript.
-        const lv_coord_t bubble_padding = 6;
-        const lv_coord_t user_width = LV_HOR_RES - 12;
-        lv_obj_set_style_bg_color(msg_bubble, lvgl_theme->user_bubble_color(), 0);
-        lv_obj_set_style_bg_opa(msg_bubble, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(msg_bubble, 1, 0);
-        lv_obj_set_style_border_color(msg_bubble, lvgl_theme->border_color(), 0);
-        lv_obj_set_style_pad_all(msg_bubble, bubble_padding, 0);
-        lv_obj_set_style_text_color(msg_text, lvgl_theme->text_color(), 0);
-        lv_obj_set_user_data(msg_bubble, (void*)"user");
-        lv_obj_set_width(msg_text, user_width - 2 * bubble_padding);
-        lv_label_set_long_mode(msg_text, LV_LABEL_LONG_WRAP);
-        lv_obj_set_width(msg_bubble, user_width);
-        lv_obj_set_height(msg_bubble, LV_SIZE_CONTENT);
-        lv_obj_set_style_flex_grow(msg_bubble, 0, 0);
-    }
 '''
 src = src[:assistant_start] + assistant_replacement + src[assistant_end:]
 
