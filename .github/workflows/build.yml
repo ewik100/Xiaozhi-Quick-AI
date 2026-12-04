@@ -17,28 +17,30 @@ jobs:
         with:
           path: custom
 
-      - name: Checkout official XiaoZhi source
+      - name: Checkout pinned official XiaoZhi source
         uses: actions/checkout@v4
         with:
           repository: 78/xiaozhi-esp32
-          ref: main
+          ref: 64fce182127080bcb7854c13206dc37a60ccd217
           path: upstream
 
-      - name: Install ESP-IDF
-        uses: espressif/install-esp-idf-action@v1
-        with:
-          esp_idf_version: release/v6.1
-          target: esp32s3
-          path: ~/esp/esp-idf
+      - name: Check customization script
+        run: python3 -m py_compile custom/scripts/apply_custom.py
 
-      - name: Apply StickS3 patch
+      - name: Apply StickS3 customization
         run: python3 custom/scripts/apply_custom.py upstream
 
-      - name: Build firmware package
-        shell: bash
-        run: |
-          cd upstream
-          python scripts/build.py m5stack-stick-s3 --name xiaozhi-quick-ai-sticks3 --language ru-RU --zip
+      - name: Build firmware package in official ESP-IDF container
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.1.1
+          target: esp32s3
+          path: upstream
+          command: >-
+            python scripts/build.py m5stack-stick-s3
+            --name m5stack-stick-s3
+            --language ru-RU
+            --zip
 
       - name: Extract merged flash image
         shell: bash
@@ -46,13 +48,17 @@ jobs:
           set -euo pipefail
           mkdir -p dist/unpacked
           package="$(find upstream/releases -maxdepth 1 -type f -name '*.zip' -print -quit)"
-          test -n "$package"
+          if [ -z "$package" ]; then
+            echo "Firmware ZIP was not created."
+            find upstream -maxdepth 3 -type f -name '*.bin' -print || true
+            exit 1
+          fi
           cp "$package" dist/
           unzip -q "$package" -d dist/unpacked
           merged="$(find dist/unpacked -type f -name 'merged-binary.bin' -print -quit)"
           if [ -z "$merged" ]; then
             echo "Merged flash image (merged-binary.bin) not found in firmware package."
-            find dist/unpacked -type f -name '*.bin' -print
+            find dist/unpacked -type f -name '*.bin' -print || true
             exit 1
           fi
           cp "$merged" dist/Xiaozhi-Quick-AI-StickS3.bin
