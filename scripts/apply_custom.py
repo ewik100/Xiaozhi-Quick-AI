@@ -137,31 +137,69 @@ new_cb = '''        // USER short press: toggle speaker mute. The microphone rem
                 return;
             }
 
-            // First stop/start the codec output, then switch the physical PA rail.
-            // PM1 G3 cuts only the speaker amplifier; microphone capture stays active.
+            // Stop the ES8311 output path and switch the physical AW8737 amplifier.
+            // PM1 G3 affects only the speaker; microphone capture remains enabled.
             const bool muted = codec->ToggleSpeakerMute();
-            if (pmic_ != nullptr) {
-                pmic_->digitalWrite(3, muted ? LOW : HIGH);
-            } else {
-                ESP_LOGE(TAG, "PMIC unavailable; physical speaker mute was not applied");
-            }
+            const bool amplifier_ok = SetSpeakerAmplifier(!muted);
 
             if (GetDisplay() != nullptr) {
-                GetDisplay()->ShowNotification(muted ? "Динамик: выкл." : "Динамик: вкл.", 1200);
+                const char* message = !amplifier_ok
+                    ? "Ошибка управления динамиком"
+                    : (muted ? "Динамик: выкл." : "Динамик: вкл.");
+                GetDisplay()->ShowNotification(message, 1600);
             }
-            ESP_LOGI(TAG, "USER button: speaker %s", muted ? "muted" : "unmuted");
+            ESP_LOGI(TAG, "USER button: speaker %s; amplifier control %s",
+                     muted ? "muted" : "unmuted", amplifier_ok ? "OK" : "FAILED");
         });
 
         // Long presses browse the saved conversation without interrupting voice mode.
         boot_button_.OnLongPress([this]() { display_->ScrollChatHistory(-1); });
         user_button_.OnLongPress([this]() { display_->ScrollChatHistory(1); });'''
 src = replace_once(src, old_cb, new_cb, "USER button handler")
+src = replace_once(src, '''    M5PM1* pmic_;''', '''    M5PM1* pmic_;
+
+    // StickS3 speaker control: PM1 PYG3 gates the AW8737 power amplifier.
+    // Configure the PM1 pin mux, output mode and drive explicitly. PM1 retains
+    // register state across ESP32 resets, so a plain digitalWrite is insufficient.
+    bool SetSpeakerAmplifier(bool enabled) {
+        if (pmic_ == nullptr) {
+            ESP_LOGE(TAG, "PM1 unavailable; cannot control speaker amplifier");
+            return false;
+        }
+
+        auto result = pmic_->gpioSetFunc(M5PM1_GPIO_NUM_3, M5PM1_GPIO_FUNC_GPIO);
+        if (result != M5PM1_OK) {
+            ESP_LOGE(TAG, "PM1 G3 gpioSetFunc failed: %d", static_cast<int>(result));
+            return false;
+        }
+
+        result = pmic_->gpioSetMode(M5PM1_GPIO_NUM_3, M5PM1_GPIO_MODE_OUTPUT);
+        if (result != M5PM1_OK) {
+            ESP_LOGE(TAG, "PM1 G3 gpioSetMode failed: %d", static_cast<int>(result));
+            return false;
+        }
+
+        result = pmic_->gpioSetDrive(M5PM1_GPIO_NUM_3, M5PM1_GPIO_DRIVE_PUSHPULL);
+        if (result != M5PM1_OK) {
+            ESP_LOGE(TAG, "PM1 G3 gpioSetDrive failed: %d", static_cast<int>(result));
+            return false;
+        }
+
+        result = pmic_->gpioSetOutput(M5PM1_GPIO_NUM_3, enabled);
+        if (result != M5PM1_OK) {
+            ESP_LOGE(TAG, "PM1 G3 gpioSetOutput failed: %d", static_cast<int>(result));
+            return false;
+        }
+
+        ESP_LOGI(TAG, "Speaker amplifier %s via PM1 PYG3",
+                 enabled ? "ENABLED" : "DISABLED");
+        return true;
+    }''', "StickS3 PM1 speaker amplifier helper")
 src = replace_once(src, '''        pmic_->digitalWrite(3, HIGH);''', '''        Settings audio_settings("audio", false);
         const bool speaker_muted = audio_settings.GetBool("speaker_muted", false);
-        // PM1 G3 directly controls the speaker power amplifier. It is independent
-        // of the microphone path, so this is a hard mute without disabling input.
-        pmic_->digitalWrite(3, speaker_muted ? LOW : HIGH);
-        ESP_LOGI(TAG, "Speaker amplifier: %s", speaker_muted ? "OFF" : "ON");
+        if (!SetSpeakerAmplifier(!speaker_muted)) {
+            ESP_LOGE(TAG, "Could not restore speaker amplifier state from settings");
+        }
 ''', "PMIC amplifier startup state")
 
 # Persist dark theme as the initial StickS3 theme, but retain an existing user choice.
