@@ -184,7 +184,8 @@ src = replace_once(src, '''    esp_timer_handle_t preview_timer_ = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
 
     void RestoreChatHistory();
-    void SaveChatMessage(const char* role, const char* content);''', "LCD history members")
+    void SaveChatMessage(const char* role, const char* content);
+    void ScheduleChatHistoryRestore();''', "LCD history members")
 src = replace_once(src, '''    virtual void SetHideSubtitle(bool hide) override;
 };''', '''    virtual void SetHideSubtitle(bool hide) override;
     void ScrollChatHistory(int direction);
@@ -273,13 +274,13 @@ src = replace_once(src, '''    if (preview_timer_ != nullptr) {
 # Start restoration after SetupUI releases its LVGL lock.
 src = replace_once(src, '''    lv_label_set_text(emoji_label_, MATERIAL_SYMBOLS_ROBOT_2);
 }''', '''    lv_label_set_text(emoji_label_, MATERIAL_SYMBOLS_ROBOT_2);
-    ESP_ERROR_CHECK(esp_timer_start_once(history_timer_, 250000));
+    ScheduleChatHistoryRestore();
 }''', "WeChat UI history restore")
 src = replace_once(src, '''    lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
 }
 
 void LcdDisplay::SetPreviewImage''', '''    lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
-    ESP_ERROR_CHECK(esp_timer_start_once(history_timer_, 250000));
+    ScheduleChatHistoryRestore();
 }
 
 void LcdDisplay::SetPreviewImage''', "default UI history restore")
@@ -323,7 +324,7 @@ src = replace_once(
     if (timer_stop_result != ESP_OK && timer_stop_result != ESP_ERR_INVALID_STATE) {
         ESP_ERROR_CHECK(timer_stop_result);
     }
-    ESP_ERROR_CHECK(esp_timer_start_once(history_timer_, 250000));
+    ScheduleChatHistoryRestore();
 }''',
     "restore saved history after display clear",
 )
@@ -407,6 +408,22 @@ void LcdDisplay::SaveChatMessage(const char* role, const char* content) {
 
     Settings write("chatlog", true);
     write.SetString("history", EncodeChatHistory(entries));
+}
+
+void LcdDisplay::ScheduleChatHistoryRestore() {
+    if (history_timer_ == nullptr) {
+        ESP_LOGE(TAG, "Cannot schedule chat history restore: timer is null");
+        return;
+    }
+    const esp_err_t stop_result = esp_timer_stop(history_timer_);
+    if (stop_result != ESP_OK && stop_result != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Failed to reset chat history timer: %s", esp_err_to_name(stop_result));
+        return;
+    }
+    const esp_err_t start_result = esp_timer_start_once(history_timer_, 250000);
+    if (start_result != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to schedule chat history restore: %s", esp_err_to_name(start_result));
+    }
 }
 
 void LcdDisplay::RestoreChatHistory() {
