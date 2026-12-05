@@ -258,9 +258,11 @@ src = replace_once(src, '''    wifi_manager.Initialize(config);''', '''    if (!
     }''', "Wi-Fi manager initialization check")
 
 src = replace_once(src, '''        // Start connection attempt with timeout
+        ESP_LOGI(TAG, "Starting WiFi connection attempt");
         esp_timer_start_once(connect_timer_, CONNECT_TIMEOUT_SEC * 1000000ULL);
         WifiManager::GetInstance().StartStation();''', '''        // Start/restart the timeout safely. A timer failure must not stop the
         // station driver; the manager still performs background scan/retry.
+        ESP_LOGI(TAG, "Starting WiFi connection attempt");
         if (connect_timer_ != nullptr) {
             const esp_err_t stop_result = esp_timer_stop(connect_timer_);
             if (stop_result != ESP_OK && stop_result != ESP_ERR_INVALID_STATE) {
