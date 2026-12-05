@@ -314,6 +314,18 @@ src = replace_once(src, '''void WifiBoard::OnWifiConnectTimeout(void* arg) {
 
 p.write_text(src, encoding="utf-8")
 
+# --- Guard the protocol pointer during asynchronous Wi-Fi loss. ---
+p, src = read("main/application.cc")
+src = replace_once(
+    src,
+    '''    if (state == kDeviceStateConnecting || state == kDeviceStateListening ||
+        state == kDeviceStateSpeaking) {''',
+    '''    if (protocol_ && (state == kDeviceStateConnecting || state == kDeviceStateListening ||
+        state == kDeviceStateSpeaking)) {''',
+    "guard protocol during network loss",
+)
+p.write_text(src, encoding="utf-8")
+
 # --- Chat history storage and browsing in the existing LVGL chat area. ---
 p, src = read("main/display/lcd_display.h")
 src = replace_once(src, '''    esp_timer_handle_t preview_timer_ = nullptr;
