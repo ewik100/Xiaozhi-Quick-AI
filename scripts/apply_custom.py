@@ -129,33 +129,50 @@ old_cb = '''        // User button on GPIO12: single click sets stored volume to
                 ESP_LOGW(TAG, "User button pressed but codec is not available yet");
             }
         });'''
-new_cb = '''        // USER short press: toggle speaker mute. The microphone remains active.
-        user_button_.OnClick([this]() {
-            auto* codec = static_cast<Sticks3AudioCodec*>(GetAudioCodec());
-            if (codec == nullptr) {
-                ESP_LOGE(TAG, "Cannot toggle speaker: audio codec is unavailable");
-                return;
-            }
-
-            // Stop the ES8311 output path and switch the physical AW8737 amplifier.
-            // PM1 G3 affects only the speaker; microphone capture remains enabled.
-            const bool muted = codec->ToggleSpeakerMute();
-            const bool amplifier_ok = SetSpeakerAmplifier(!muted);
-
-            if (GetDisplay() != nullptr) {
-                const char* message = !amplifier_ok
-                    ? "Ошибка управления динамиком"
-                    : (muted ? "Динамик: выкл." : "Динамик: вкл.");
-                GetDisplay()->ShowNotification(message, 1600);
-            }
-            ESP_LOGI(TAG, "USER button: speaker %s; amplifier control %s",
-                     muted ? "muted" : "unmuted", amplifier_ok ? "OK" : "FAILED");
+new_cb = '''        // Button A (GPIO11): preserve the stock voice conversation toggle.
+        // Keep callback work out of the iot-button worker task.
+        boot_button_.OnClick([this]() {
+            Application::GetInstance().Schedule([this]() {
+                auto& app = Application::GetInstance();
+                if (app.GetDeviceState() == kDeviceStateStarting &&
+                    !WifiManager::GetInstance().IsConnected()) {
+                    EnterWifiConfigMode();
+                }
+                app.ToggleChatState();
+            });
         });
 
-        // Long presses browse the saved conversation without interrupting voice mode.
-        boot_button_.OnLongPress([this]() { display_->ScrollChatHistory(-1); });
-        user_button_.OnLongPress([this]() { display_->ScrollChatHistory(1); });'''
-src = replace_once(src, old_cb, new_cb, "USER button handler")
+        // Button B (GPIO12): toggle only the built-in speaker. Microphone capture
+        // and voice recognition remain active. PMIC/NVS work runs on app task.
+        user_button_.OnClick([this]() {
+            Application::GetInstance().Schedule([this]() {
+                auto* codec = static_cast<Sticks3AudioCodec*>(GetAudioCodec());
+                if (codec == nullptr) {
+                    ESP_LOGE(TAG, "Cannot toggle speaker: audio codec is unavailable");
+                    return;
+                }
+
+                const bool muted = codec->ToggleSpeakerMute();
+                const bool amplifier_ok = SetSpeakerAmplifier(!muted);
+
+                if (GetDisplay() != nullptr) {
+                    const char* message = !amplifier_ok
+                        ? "Ошибка управления динамиком"
+                        : (muted ? "Динамик: выкл." : "Динамик: вкл.");
+                    GetDisplay()->ShowNotification(message, 1600);
+                }
+                ESP_LOGI(TAG, "Button B: speaker %s; amplifier control %s",
+                         muted ? "muted" : "unmuted", amplifier_ok ? "OK" : "FAILED");
+            });
+        });'''
+src = replace_once(src, old_cb, new_cb, "A/B button handlers")
+
+# Use explicit debounce/click and long-press thresholds. There are deliberately
+# no long-press callbacks: holding either key must not initiate an action.
+src = replace_once(src, '''        boot_button_(BOOT_BUTTON_GPIO),
+        user_button_(USER_BUTTON_GPIO),''', '''        boot_button_(BOOT_BUTTON_GPIO, false, 1500, 100),
+        user_button_(USER_BUTTON_GPIO, false, 1500, 100),''', "StickS3 button timing")
+
 src = replace_once(src, '''    M5PM1* pmic_;''', '''    M5PM1* pmic_;
 
     // StickS3 speaker control: PM1 PYG3 gates the AW8737 power amplifier.
@@ -211,6 +228,88 @@ src = replace_once(src, '''        InitializeSpi();
             write_theme.SetString("theme", "dark");
         }
         InitializeLcdDisplay();''', "StickS3 display initialization")
+p.write_text(src, encoding="utf-8")
+
+# --- More resilient Wi-Fi startup/recovery for StickS3. ---
+p, src = read("main/boards/common/wifi_board.cc")
+src = replace_once(src, "static constexpr int CONNECT_TIMEOUT_SEC = 60;",
+                   "static constexpr int CONNECT_TIMEOUT_SEC = 120;",
+                   "Wi-Fi initial connection timeout")
+
+src = replace_once(src, '''    esp_timer_create(&timer_args, &connect_timer_);''', '''    const esp_err_t timer_result = esp_timer_create(&timer_args, &connect_timer_);
+    if (timer_result != ESP_OK) {
+        connect_timer_ = nullptr;
+        ESP_LOGE(TAG, "Could not create Wi-Fi connection timer: %s",
+                 esp_err_to_name(timer_result));
+    }''', "Wi-Fi timer creation")
+
+src = replace_once(src, '''    config.advanced_groups = MakeXiaozhiPortalSettings();''', '''    config.advanced_groups = MakeXiaozhiPortalSettings();
+
+    // Faster recovery after a weak-signal drop, with bounded scan duty cycle.
+    // The Wi-Fi component applies exponential backoff between 5 and 120 seconds.
+    config.station_scan_min_interval_seconds = 5;
+    config.station_scan_max_interval_seconds = 120;
+    config.station_failure_retry_cnt = 5;''', "Wi-Fi recovery tuning")
+
+src = replace_once(src, '''    wifi_manager.Initialize(config);''', '''    if (!wifi_manager.Initialize(config)) {
+        ESP_LOGE(TAG, "Wi-Fi manager initialization failed");
+        OnNetworkEvent(NetworkEvent::Disconnected);
+        return;
+    }''', "Wi-Fi manager initialization check")
+
+src = replace_once(src, '''        // Start connection attempt with timeout
+        esp_timer_start_once(connect_timer_, CONNECT_TIMEOUT_SEC * 1000000ULL);
+        WifiManager::GetInstance().StartStation();''', '''        // Start/restart the timeout safely. A timer failure must not stop the
+        // station driver; the manager still performs background scan/retry.
+        if (connect_timer_ != nullptr) {
+            const esp_err_t stop_result = esp_timer_stop(connect_timer_);
+            if (stop_result != ESP_OK && stop_result != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG, "Could not reset Wi-Fi timer: %s",
+                         esp_err_to_name(stop_result));
+            }
+            const esp_err_t start_result =
+                esp_timer_start_once(connect_timer_, CONNECT_TIMEOUT_SEC * 1000000ULL);
+            if (start_result != ESP_OK) {
+                ESP_LOGE(TAG, "Could not start Wi-Fi timeout: %s",
+                         esp_err_to_name(start_result));
+            }
+        } else {
+            ESP_LOGW(TAG, "Wi-Fi timeout timer unavailable; station retries remain active");
+        }
+        WifiManager::GetInstance().StartStation();''', "safe Wi-Fi timeout scheduling")
+
+src = replace_once(src, '''            // Stop timeout timer
+            esp_timer_stop(connect_timer_);''', '''            // Stop timeout timer; an inactive timer is an expected state.
+            if (connect_timer_ != nullptr) {
+                const esp_err_t stop_result = esp_timer_stop(connect_timer_);
+                if (stop_result != ESP_OK && stop_result != ESP_ERR_INVALID_STATE) {
+                    ESP_LOGW(TAG, "Could not stop Wi-Fi timeout: %s",
+                             esp_err_to_name(stop_result));
+                }
+            }''', "safe Wi-Fi timer stop")
+
+src = replace_once(src, '''void WifiBoard::OnWifiConnectTimeout(void* arg) {
+    auto* board = static_cast<WifiBoard*>(arg);
+    ESP_LOGW(TAG, "WiFi connection timeout, entering config mode");
+
+    WifiManager::GetInstance().StopStation();
+    board->StartWifiConfigMode();
+}''', '''void WifiBoard::OnWifiConnectTimeout(void* arg) {
+    auto* board = static_cast<WifiBoard*>(arg);
+    ESP_LOGW(TAG, "Wi-Fi connection timeout; scheduling configuration mode");
+
+    // Do not stop/start the Wi-Fi driver from the esp_timer service task.
+    // Defer this state transition to the normal application task.
+    Application::GetInstance().Schedule([board]() {
+        auto& wifi_manager = WifiManager::GetInstance();
+        if (wifi_manager.IsConnected() || wifi_manager.IsConfigMode()) {
+            return;
+        }
+        wifi_manager.StopStation();
+        board->StartWifiConfigMode();
+    });
+}''', "deferred Wi-Fi timeout handling")
+
 p.write_text(src, encoding="utf-8")
 
 # --- Chat history storage and browsing in the existing LVGL chat area. ---
@@ -294,7 +393,12 @@ new_ctor = '''    esp_timer_create(&preview_timer_args, &preview_timer_);
         .name = "chat_history_restore",
         .skip_unhandled_events = true,
     };
-    ESP_ERROR_CHECK(esp_timer_create(&history_timer_args, &history_timer_));
+    const esp_err_t history_timer_result = esp_timer_create(&history_timer_args, &history_timer_);
+    if (history_timer_result != ESP_OK) {
+        history_timer_ = nullptr;
+        ESP_LOGE(TAG, "Could not create chat history timer: %s",
+                 esp_err_to_name(history_timer_result));
+    }
 }'''
 src = replace_once(src, old_ctor, new_ctor, "history timer creation")
 src = replace_once(src, '''    if (preview_timer_ != nullptr) {
@@ -358,9 +462,12 @@ src = replace_once(
     '''    ESP_LOGI(TAG, "Chat messages cleared");
 }''',
     '''    ESP_LOGI(TAG, "Chat messages cleared");
-    const esp_err_t timer_stop_result = esp_timer_stop(history_timer_);
-    if (timer_stop_result != ESP_OK && timer_stop_result != ESP_ERR_INVALID_STATE) {
-        ESP_ERROR_CHECK(timer_stop_result);
+    if (history_timer_ != nullptr) {
+        const esp_err_t timer_stop_result = esp_timer_stop(history_timer_);
+        if (timer_stop_result != ESP_OK && timer_stop_result != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "Could not stop chat history timer after clear: %s",
+                     esp_err_to_name(timer_stop_result));
+        }
     }
     ScheduleChatHistoryRestore();
 }''',
@@ -465,10 +572,9 @@ void LcdDisplay::ScheduleChatHistoryRestore() {
 }
 
 void LcdDisplay::RestoreChatHistory() {
-    if (restoring_history_.load()) return;
+    if (restoring_history_.exchange(true)) return;
     Settings settings("chatlog", false);
     auto entries = DecodeChatHistory(settings.GetString("history", ""));
-    restoring_history_.store(true);
     for (const auto& entry : entries) {
         SetChatMessage(entry.first.c_str(), entry.second.c_str());
     }
