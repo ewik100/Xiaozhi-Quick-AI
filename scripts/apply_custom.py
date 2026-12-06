@@ -146,7 +146,7 @@ public:
             write_settings.SetInt("speaker_last_volume", volume);
         }
     }
-};''''
+};'''
 src = src[:start] + codec + src[end+3:]
 old_cb = '''        // User button on GPIO12: single click sets stored volume to 70%
         user_button_.OnClick([this]() {
