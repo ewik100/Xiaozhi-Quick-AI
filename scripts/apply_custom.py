@@ -42,12 +42,26 @@ p.write_text(src, encoding="utf-8")
 
 p, src = read("main/boards/m5stack/stick-s3/m5stack_stick_s3.cc")
 if "#include <algorithm>" not in src:
-    src = src.replace("#include <driver/i2c_master.h>", "#include <driver/i2c_master.h>\n#include <algorithm>", 1)
+    src = src.replace(
+        "#include <driver/i2c_master.h>",
+        "#include <driver/i2c_master.h>\n#include <algorithm>\n#include <mutex>\n#include <esp_timer.h>",
+        1,
+    )
+if "#include <mutex>" not in src:
+    src = src.replace("#include <algorithm>", "#include <algorithm>\n#include <mutex>", 1)
+if "#include <esp_timer.h>" not in src:
+    src = src.replace("#include <algorithm>", "#include <algorithm>\n#include <esp_timer.h>", 1)
 start = src.find("class Sticks3AudioCodec : public Es8311AudioCodec {")
 end = src.find("\n};", start)
 if start < 0 or end < 0:
     raise SystemExit("StickS3 audio codec class not found")
 codec = '''class Sticks3AudioCodec : public Es8311AudioCodec {
+private:
+    // Serializes mute transitions against AudioService::EnableOutput(true).
+    // The microphone path is deliberately not touched by this state.
+    std::mutex speaker_state_mutex_;
+    bool speaker_muted_ = false;
+
 public:
     Sticks3AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
         gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
@@ -56,44 +70,58 @@ public:
                           mclk, bclk, ws, dout, din, pa_pin, es8311_addr, use_mclk, pa_inverted) {}
 
     void SetOutputVolume(int volume) override {
+        std::lock_guard<std::mutex> lock(speaker_state_mutex_);
         volume = std::max(0, std::min(100, volume));
         Settings settings("audio", true);
-        if (settings.GetBool("speaker_muted", false)) {
+        if (speaker_muted_) {
             if (volume > 0) settings.SetInt("speaker_last_volume", volume);
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
             settings.SetInt("output_volume", 0);
             return;
         }
-        Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
-        output_volume_ = volume; // Keep logical volume; hardware is scaled separately.
+
+        const int hardware_volume = static_cast<int>(volume * 0.6f + 0.5f);
+        Es8311AudioCodec::SetOutputVolume(hardware_volume);
+        output_volume_ = volume;
         settings.SetInt("output_volume", volume);
         if (volume > 0) settings.SetInt("speaker_last_volume", volume);
     }
 
-    // Block speaker writes while keeping the microphone input path active.
+    // AudioService may request output enable before every playback. The mutex
+    // makes a concurrent mute authoritative; input/microphone remains untouched.
     void EnableOutput(bool enable) override {
-        Settings settings("audio", false);
-        if (settings.GetBool("speaker_muted", false)) enable = false;
+        std::lock_guard<std::mutex> lock(speaker_state_mutex_);
+        if (speaker_muted_) enable = false;
         Es8311AudioCodec::EnableOutput(enable);
     }
 
     bool ToggleSpeakerMute() {
+        std::lock_guard<std::mutex> lock(speaker_state_mutex_);
         Settings settings("audio", true);
-        if (!settings.GetBool("speaker_muted", false)) {
-            int restore = output_volume_ > 0 ? output_volume_ : settings.GetInt("speaker_last_volume", 60);
+
+        if (!speaker_muted_) {
+            const int restore = output_volume_ > 0
+                ? output_volume_
+                : settings.GetInt("speaker_last_volume", 60);
             settings.SetInt("speaker_last_volume", std::max(1, std::min(100, restore)));
             settings.SetBool("speaker_muted", true);
+            speaker_muted_ = true;
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
             Es8311AudioCodec::EnableOutput(false);
-            ESP_LOGI(TAG, "Speaker muted; microphone remains active");
+            ESP_LOGI(TAG, "Speaker muted; microphone input remains enabled");
             return true;
         }
 
-        int restore = std::max(1, std::min(100, static_cast<int>(settings.GetInt("speaker_last_volume", 60))));
+        const int restore = std::max(
+            1, std::min(100, static_cast<int>(settings.GetInt("speaker_last_volume", 60))));
+        speaker_muted_ = false;
+        Es8311AudioCodec::SetOutputVolume(static_cast<int>(restore * 0.6f + 0.5f));
+        output_volume_ = restore;
         settings.SetBool("speaker_muted", false);
-        SetOutputVolume(restore);
+        settings.SetInt("output_volume", restore);
+        settings.SetInt("speaker_last_volume", restore);
         Es8311AudioCodec::EnableOutput(true);
         ESP_LOGI(TAG, "Speaker unmuted");
         return false;
@@ -102,19 +130,23 @@ public:
     void Start() override {
         Es8311AudioCodec::Start();
         Settings settings("audio", false);
-        if (settings.GetBool("speaker_muted", false)) {
+        std::lock_guard<std::mutex> lock(speaker_state_mutex_);
+        speaker_muted_ = settings.GetBool("speaker_muted", false);
+
+        if (speaker_muted_) {
             output_volume_ = 0;
             Es8311AudioCodec::SetOutputVolume(0);
             Es8311AudioCodec::EnableOutput(false);
         } else {
-            int volume = std::max(1, std::min(100, static_cast<int>(output_volume_)));
+            const int volume = std::max(1, std::min(100, static_cast<int>(output_volume_)));
             Es8311AudioCodec::SetOutputVolume(static_cast<int>(volume * 0.6f + 0.5f));
-            output_volume_ = volume; // Do not let the 60% hardware scale alter saved volume.
+            output_volume_ = volume;
             Settings write_settings("audio", true);
             write_settings.SetInt("output_volume", volume);
+            write_settings.SetInt("speaker_last_volume", volume);
         }
     }
-};'''
+};''''
 src = src[:start] + codec + src[end+3:]
 old_cb = '''        // User button on GPIO12: single click sets stored volume to 70%
         user_button_.OnClick([this]() {
@@ -129,8 +161,51 @@ old_cb = '''        // User button on GPIO12: single click sets stored volume to
                 ESP_LOGW(TAG, "User button pressed but codec is not available yet");
             }
         });'''
-new_cb = '''        // Button A (GPIO11): preserve the stock voice conversation toggle.
-        // Keep callback work out of the iot-button worker task.
+new_cb = '''        // Button A short click keeps the original Xiaozhi voice-mode toggle.
+        // Holding A starts manual-stop listening; releasing A stops the recording.
+        esp_timer_create_args_t chord_timer_args = {
+            .callback = [](void* arg) {
+                auto* board = static_cast<M5StackStickS3Board*>(arg);
+                if (!board->button_a_down_.load(std::memory_order_acquire) ||
+                    !board->button_b_down_.load(std::memory_order_acquire) ||
+                    board->restart_requested_.exchange(true, std::memory_order_acq_rel)) {
+                    return;
+                }
+                ESP_LOGW(TAG, "A+B held for 3 seconds: restarting application");
+                Application::GetInstance().Schedule([]() {
+                    Application::GetInstance().Reboot();
+                });
+            },
+            .arg = this,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "ab_restart_chord",
+            .skip_unhandled_events = true,
+        };
+        const esp_err_t timer_result = esp_timer_create(&chord_timer_args, &combined_button_timer_);
+        if (timer_result != ESP_OK) {
+            combined_button_timer_ = nullptr;
+            ESP_LOGE(TAG, "Could not create A+B restart timer: %s", esp_err_to_name(timer_result));
+        }
+
+        boot_button_.OnPressDown([this]() {
+            button_a_down_.store(true, std::memory_order_release);
+            ArmCombinedButtonRestart();
+        });
+        boot_button_.OnLongPress([this]() {
+            // A+B is reserved exclusively for the intentional restart chord.
+            if (button_b_down_.load(std::memory_order_acquire)) return;
+            a_long_press_active_.store(true, std::memory_order_release);
+            ESP_LOGI(TAG, "Button A held: push-to-talk started");
+            Application::GetInstance().StartListening();
+        });
+        boot_button_.OnPressUp([this]() {
+            button_a_down_.store(false, std::memory_order_release);
+            CancelCombinedButtonRestart();
+            if (a_long_press_active_.exchange(false, std::memory_order_acq_rel)) {
+                ESP_LOGI(TAG, "Button A released: push-to-talk stopped");
+                Application::GetInstance().StopListening();
+            }
+        });
         boot_button_.OnClick([this]() {
             Application::GetInstance().Schedule([this]() {
                 auto& app = Application::GetInstance();
@@ -142,38 +217,64 @@ new_cb = '''        // Button A (GPIO11): preserve the stock voice conversation 
             });
         });
 
-        // Button B (GPIO12): toggle only the built-in speaker. Microphone capture
-        // and voice recognition remain active. PMIC/NVS work runs on app task.
+        // Button B click toggles only the speaker. Holding B alone does nothing.
+        user_button_.OnPressDown([this]() {
+            button_b_down_.store(true, std::memory_order_release);
+            ArmCombinedButtonRestart();
+        });
+        user_button_.OnPressUp([this]() {
+            button_b_down_.store(false, std::memory_order_release);
+            CancelCombinedButtonRestart();
+        });
         user_button_.OnClick([this]() {
             Application::GetInstance().Schedule([this]() {
                 auto* codec = static_cast<Sticks3AudioCodec*>(GetAudioCodec());
                 if (codec == nullptr) {
                     ESP_LOGE(TAG, "Cannot toggle speaker: audio codec is unavailable");
+                    if (GetDisplay() != nullptr) {
+                        GetDisplay()->ShowNotification("Аудиокодек недоступен", 1800);
+                    }
                     return;
                 }
 
                 const bool muted = codec->ToggleSpeakerMute();
                 const bool amplifier_ok = SetSpeakerAmplifier(!muted);
 
+                if (!muted && !amplifier_ok) {
+                    codec->ToggleSpeakerMute();
+                    SetSpeakerAmplifier(false);
+                    if (GetDisplay() != nullptr) {
+                        GetDisplay()->ShowNotification(
+                            "Усилитель недоступен: звук оставлен выкл.", 2200);
+                    }
+                    ESP_LOGE(TAG, "Speaker unmute failed; rolled back to muted state");
+                    return;
+                }
+
                 if (GetDisplay() != nullptr) {
-                    const char* message = !amplifier_ok
-                        ? "Ошибка управления динамиком"
-                        : (muted ? "Динамик: выкл." : "Динамик: вкл.");
+                    const char* message = muted
+                        ? (amplifier_ok ? "Динамик: выкл." : "Динамик: выкл. (резерв)")
+                        : "Динамик: вкл.";
                     GetDisplay()->ShowNotification(message, 1600);
                 }
-                ESP_LOGI(TAG, "Button B: speaker %s; amplifier control %s",
+                ESP_LOGI(TAG, "Button B: speaker %s; PM1 amplifier %s",
                          muted ? "muted" : "unmuted", amplifier_ok ? "OK" : "FAILED");
             });
         });'''
 src = replace_once(src, old_cb, new_cb, "A/B button handlers")
 
-# Use explicit debounce/click and long-press thresholds. There are deliberately
-# no long-press callbacks: holding either key must not initiate an action.
+# Button A's 1.5-second threshold separates a short chat toggle from push-to-talk.
+# Button B has no long-press action; only a simultaneous A+B hold requests restart.
 src = replace_once(src, '''        boot_button_(BOOT_BUTTON_GPIO),
         user_button_(USER_BUTTON_GPIO),''', '''        boot_button_(BOOT_BUTTON_GPIO, false, 1500, 100),
         user_button_(USER_BUTTON_GPIO, false, 1500, 100),''', "StickS3 button timing")
 
 src = replace_once(src, '''    M5PM1* pmic_;''', '''    M5PM1* pmic_;
+    std::atomic<bool> button_a_down_{false};
+    std::atomic<bool> button_b_down_{false};
+    std::atomic<bool> a_long_press_active_{false};
+    std::atomic<bool> restart_requested_{false};
+    esp_timer_handle_t combined_button_timer_ = nullptr;
 
     // StickS3 speaker control: PM1 PYG3 gates the AW8737 power amplifier.
     // Configure the PM1 pin mux, output mode and drive explicitly. PM1 retains
@@ -211,8 +312,58 @@ src = replace_once(src, '''    M5PM1* pmic_;''', '''    M5PM1* pmic_;
         ESP_LOGI(TAG, "Speaker amplifier %s via PM1 PYG3",
                  enabled ? "ENABLED" : "DISABLED");
         return true;
+    }
+
+    void ArmCombinedButtonRestart() {
+        if (!button_a_down_.load(std::memory_order_acquire) ||
+            !button_b_down_.load(std::memory_order_acquire) ||
+            combined_button_timer_ == nullptr ||
+            restart_requested_.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        const esp_err_t stop_result = esp_timer_stop(combined_button_timer_);
+        if (stop_result != ESP_OK && stop_result != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "Could not reset A+B timer: %s", esp_err_to_name(stop_result));
+        }
+        const esp_err_t start_result = esp_timer_start_once(combined_button_timer_, 3000000);
+        if (start_result != ESP_OK) {
+            ESP_LOGE(TAG, "Could not arm A+B restart timer: %s", esp_err_to_name(start_result));
+        }
+    }
+
+    void CancelCombinedButtonRestart() {
+        if (combined_button_timer_ == nullptr) return;
+        const esp_err_t result = esp_timer_stop(combined_button_timer_);
+        if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "Could not cancel A+B timer: %s", esp_err_to_name(result));
+        }
     }''', "StickS3 PM1 speaker amplifier helper")
-src = replace_once(src, '''        pmic_->digitalWrite(3, HIGH);''', '''        Settings audio_settings("audio", false);
+src = replace_once(src, '''        pmic_->begin(i2c_bus_, M5PM1_DEFAULT_ADDR);
+        pmic_->setChargeEnable(true);''', '''        const m5pm1_err_t pm1_begin_result = pmic_->begin(i2c_bus_, M5PM1_DEFAULT_ADDR);
+        if (pm1_begin_result != M5PM1_OK) {
+            ESP_LOGE(TAG, "PM1 initialization failed: %d", static_cast<int>(pm1_begin_result));
+            delete pmic_;
+            pmic_ = nullptr;
+            return;
+        }
+
+        // Disable PM1's own reset gesture. It bypasses ESP32 button callbacks.
+        const m5pm1_err_t single_reset_result = pmic_->setSingleResetDisable(true);
+        if (single_reset_result != M5PM1_OK) {
+            ESP_LOGE(TAG, "Could not disable PM1 single-click reset: %d",
+                     static_cast<int>(single_reset_result));
+        }
+
+        pmic_->setChargeEnable(true);''', "safe PM1 initialization and single reset disable")
+
+src = replace_once(src, '''        // Enable double click to shutdown
+        pmic_->setDoubleOffDisable(false);''', '''        // Keep PM1 double-click power-off disabled; only A+B requests restart.
+        const m5pm1_err_t double_off_result = pmic_->setDoubleOffDisable(true);
+        if (double_off_result != M5PM1_OK) {
+            ESP_LOGE(TAG, "Could not disable PM1 double-click power-off: %d",
+                     static_cast<int>(double_off_result));
+        }''', "disable PM1 double click power off")
         const bool speaker_muted = audio_settings.GetBool("speaker_muted", false);
         if (!SetSpeakerAmplifier(!speaker_muted)) {
             ESP_LOGE(TAG, "Could not restore speaker amplifier state from settings");
@@ -616,4 +767,4 @@ new = '''choice DISPLAY_STYLE
 src = replace_once(src, old, new, "default chat display style")
 p.write_text(src, encoding="utf-8")
 
-print("Applied StickS3 prototype: persistent speaker mute, Russian/dark UI defaults, wide AI chat, NVS chat history and two-button history scrolling.")
+print("Applied StickS3 firmware: mutex-protected persistent speaker mute, preserved microphone path, A short-toggle/A hold-to-talk, B speaker toggle, A+B 3-second restart, PM1 reset/power gesture lockout, resilient Wi-Fi, and saved chat history.")
