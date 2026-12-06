@@ -150,7 +150,15 @@ public:
     }
 };'''
 src = src[:start] + codec + src[end+3:]
-old_cb = '''        // User button on GPIO12: single click sets stored volume to 70%
+old_cb = '''        boot_button_.OnClick([this]() {
+            auto& app = Application::GetInstance();
+            if (app.GetDeviceState() == kDeviceStateStarting && !WifiManager::GetInstance().IsConnected()) {
+                EnterWifiConfigMode();
+            }
+            app.ToggleChatState();
+        });
+
+        // User button on GPIO12: single click sets stored volume to 70%
         user_button_.OnClick([this]() {
             AudioCodec* codec = GetAudioCodec();
             if (codec) {
@@ -230,6 +238,7 @@ new_cb = '''        // Button A short click keeps the original Xiaozhi voice-mod
         });
         user_button_.OnClick([this]() {
             Application::GetInstance().Schedule([this]() {
+                if (restart_requested_.load(std::memory_order_acquire)) return;
                 auto* codec = static_cast<Sticks3AudioCodec*>(GetAudioCodec());
                 if (codec == nullptr) {
                     ESP_LOGE(TAG, "Cannot toggle speaker: audio codec is unavailable");
