@@ -51,6 +51,8 @@ if "#include <mutex>" not in src:
     src = src.replace("#include <algorithm>", "#include <algorithm>\n#include <mutex>", 1)
 if "#include <esp_timer.h>" not in src:
     src = src.replace("#include <algorithm>", "#include <algorithm>\n#include <esp_timer.h>", 1)
+if "#include <atomic>" not in src:
+    src = src.replace("#include <algorithm>", "#include <algorithm>\n#include <atomic>", 1)
 start = src.find("class Sticks3AudioCodec : public Es8311AudioCodec {")
 end = src.find("\n};", start)
 if start < 0 or end < 0:
@@ -364,6 +366,8 @@ src = replace_once(src, '''        // Enable double click to shutdown
             ESP_LOGE(TAG, "Could not disable PM1 double-click power-off: %d",
                      static_cast<int>(double_off_result));
         }''', "disable PM1 double click power off")
+
+src = replace_once(src, '''        pmic_->digitalWrite(3, HIGH);''', '''        Settings audio_settings("audio", false);
         const bool speaker_muted = audio_settings.GetBool("speaker_muted", false);
         if (!SetSpeakerAmplifier(!speaker_muted)) {
             ESP_LOGE(TAG, "Could not restore speaker amplifier state from settings");
